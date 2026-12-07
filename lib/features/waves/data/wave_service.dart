@@ -227,6 +227,14 @@ class WaveServiceException implements Exception {
   const WaveServiceException(this.message);
 
   final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// Sem rede e sem cópia no aparelho para usar no lugar.
+class WaveOfflineException extends WaveServiceException {
+  const WaveOfflineException(super.message);
 }
 
 class _WaveListSnapshot {
@@ -631,10 +639,14 @@ class WaveService {
   /// Detalhe da carga. Sem sinal, monta a partir das cópias no aparelho
   /// (rota e conferência) com as ações ainda não enviadas aplicadas.
   Future<WaveDetails> getWaveDetails(WaveListItem wave) async {
+    // O prazo curto só vale com cópia para mostrar no lugar. O detalhe são
+    // seis consultas, algumas em sequência e paginadas: sem cópia, cortar em
+    // 8 s virava "sem conexão" com sinal, a cada nova tentativa.
+    final deadline = await _hasOfflineCopy(wave)
+        ? OfflineDeadline.read
+        : OfflineDeadline.firstRead;
     try {
-      final details = await _fetchWaveDetails(
-        wave,
-      ).timeout(OfflineDeadline.read);
+      final details = await _fetchWaveDetails(wave).timeout(deadline);
       // Deixa a rota salva no aparelho para o mapa abrir sem sinal depois.
       final routeId = details.routeId;
       if (routeId != null) {
@@ -644,10 +656,26 @@ class WaveService {
       }
       return _withLocalDetails(details);
     } catch (error) {
-      if (!isOfflineError(error)) rethrow;
+      // A conferência sem rede chega como WaveOfflineException: também é
+      // falta de sinal, e a rota salva ainda abre a carga.
+      if (!isOfflineError(error) && error is! WaveOfflineException) rethrow;
       final offline = await _offlineDetails(wave);
       if (offline == null) rethrow;
       return offline;
+    }
+  }
+
+  /// Há cópia da carga no aparelho (conferência ou rota) para abrir sem rede.
+  Future<bool> _hasOfflineCopy(WaveListItem wave) async {
+    try {
+      if (await _storedPickup(wave.waveId) != null) return true;
+      final routeId =
+          wave.routeId ??
+          _asInt((await _storedCurrentRoute(wave.waveId))?['id']);
+      if (routeId == null) return false;
+      return await activeRoutes?.storedRoute(routeId) != null;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -764,7 +792,80 @@ class WaveService {
     );
   }
 
+  /// Servidor sem `/detalhe/` (versão anterior): nesta sessão vai direto
+  /// pelas consultas separadas.
+  bool _detailBundleUnsupported = false;
+
   Future<WaveDetails> _fetchWaveDetails(WaveListItem wave) async {
+    if (!_detailBundleUnsupported) {
+      final details = await _fetchDetailBundle(wave);
+      if (details != null) return details;
+    }
+    return _fetchWaveDetailsSeparately(wave);
+  }
+
+  /// Carga inteira numa requisição só (carga, rota atual, paradas, pedidos e
+  /// conferência). Eram seis consultas, algumas em sequência e paginadas: no
+  /// 4G o conjunto passava do prazo e a carga não abria. `null` quando o
+  /// servidor ainda não tem o endpoint.
+  Future<WaveDetails?> _fetchDetailBundle(WaveListItem wave) async {
+    // Antes da requisição: leitura confirmada depois disto é sobreposta.
+    final fetchedAt = DateTime.now().toUtc();
+    final Response<dynamic> response;
+    try {
+      response = await apiClient.dio.get<dynamic>(
+        '/api/v1/delivery/waves/${wave.waveId}/detalhe/',
+        queryParameters: {
+          '_detail_refresh': DateTime.now().microsecondsSinceEpoch,
+        },
+        options: Options(
+          headers: const {'Cache-Control': 'no-cache', 'Pragma': 'no-cache'},
+        ),
+      );
+    } on DioException catch (error) {
+      final status = error.response?.statusCode;
+      // Rota inexistente no servidor antigo: 404 em HTML (o da carga que não
+      // existe vem em JSON da API) ou 405.
+      if (status == 405 ||
+          (status == 404 && error.response?.data is! Map)) {
+        _detailBundleUnsupported = true;
+        return null;
+      }
+      rethrow;
+    }
+    final data = response.data;
+    final pickupData = data is Map ? data['pickup'] : null;
+    if (data is! Map || pickupData is! Map) {
+      _detailBundleUnsupported = true;
+      return null;
+    }
+    final routeData = data['route'];
+    return _composeDetails(
+      wave,
+      pickup: _rememberPickup(wave.waveId, pickupData, fetchedAt),
+      waveData: data['wave'] is Map
+          ? Map<String, dynamic>.from(data['wave'] as Map)
+          : const {},
+      route: routeData is Map
+          ? Map<String, dynamic>.from(routeData)
+          : const {},
+      stops: _mapList(data['stops']),
+      links: [
+        for (final link in _mapList(data['wave_orders']))
+          {'wave': wave.waveId, ...link},
+      ],
+      orders: _mapList(data['orders']),
+    );
+  }
+
+  static List<Map<String, dynamic>> _mapList(dynamic value) => [
+    if (value is List)
+      for (final item in value)
+        if (item is Map) Map<String, dynamic>.from(item),
+  ];
+
+  /// Consultas separadas: servidor sem o `/detalhe/`.
+  Future<WaveDetails> _fetchWaveDetailsSeparately(WaveListItem wave) async {
     final refreshToken = DateTime.now().microsecondsSinceEpoch;
     final freshQuery = {'_detail_refresh': refreshToken};
     final noCache = Options(
@@ -835,17 +936,33 @@ class WaveService {
     ]) {
       future.ignore();
     }
-    final pickup = await pickupFuture;
-    final waveData = await waveDataFuture;
-    final route = await routeFuture;
-    final routeId = _asInt(route['id']) ?? knownRouteId;
-    final stops = await stopsFuture;
+    return _composeDetails(
+      wave,
+      pickup: await pickupFuture,
+      waveData: await waveDataFuture,
+      route: await routeFuture,
+      stops: await stopsFuture,
+      links: await linksFuture,
+      orders: await ordersFuture,
+    );
+  }
+
+  /// Monta o detalhe com as respostas da API (do `/detalhe/` ou separadas).
+  WaveDetails _composeDetails(
+    WaveListItem wave, {
+    required PickupProgress pickup,
+    required Map<String, dynamic> waveData,
+    required Map<String, dynamic> route,
+    required List<Map<String, dynamic>> stops,
+    required List<Map<String, dynamic>> links,
+    required List<Map<String, dynamic>> orders,
+  }) {
+    final routeId = _asInt(route['id']) ?? wave.routeId;
     final routeStops = stops
         .where((item) => _asInt(item['route']) == routeId)
         .toList();
 
     // WaveOrder existe desde a criação da wave, antes das RouteStops.
-    final links = await linksFuture;
     final waveLinks =
         links
             .where(
@@ -869,7 +986,6 @@ class WaveService {
             );
           });
 
-    final orders = await ordersFuture;
     final ordersById = <int, Map<String, dynamic>>{};
     final currentOrderIds = <int>{};
     for (final order in orders) {
@@ -1043,6 +1159,10 @@ class WaveService {
   Future<PickupProgress> getPickupProgress(int waveId) async {
     // Antes da requisição: leitura confirmada depois disto é sobreposta.
     final fetchedAt = DateTime.now().toUtc().toIso8601String();
+    // Prazo curto só com cópia para mostrar no lugar (ver getWaveDetails).
+    final deadline = await _storedPickup(waveId) != null
+        ? OfflineDeadline.read
+        : OfflineDeadline.firstRead;
     try {
       final response = await apiClient.dio
           .get<dynamic>(
@@ -1057,21 +1177,19 @@ class WaveService {
               },
             ),
           )
-          .timeout(OfflineDeadline.read);
+          .timeout(deadline);
       if (response.data is Map) {
-        final raw = applyLocalPickup(
-          Map<String, dynamic>.from(response.data as Map),
+        return _rememberPickup(
           waveId,
-          sync.confirmedEvents(fetchedAt: DateTime.parse(fetchedAt)),
-        )..['fetched_at'] = fetchedAt;
-        _pickupRaw[waveId] = raw;
-        unawaited(_pickupStore.save(waveId, raw));
+          response.data as Map,
+          DateTime.parse(fetchedAt),
+        );
       }
       return _localPickup(waveId, _pickupRaw[waveId] ?? response.data);
     } on TimeoutException {
       final raw = await _storedPickup(waveId);
       if (raw != null) return _localPickup(waveId, raw);
-      throw const WaveServiceException(
+      throw const WaveOfflineException(
         'Sem conexão e sem cópia desta carga no aparelho. Abra a '
         'conferência uma vez com internet para poder conferir sem sinal.',
       );
@@ -1082,13 +1200,26 @@ class WaveService {
       if (OfflineRequestQueue.isNetworkFailure(error)) {
         final raw = await _storedPickup(waveId);
         if (raw != null) return _localPickup(waveId, raw);
-        throw const WaveServiceException(
+        throw const WaveOfflineException(
           'Sem conexão e sem cópia desta carga no aparelho. Abra a '
           'conferência uma vez com internet para poder conferir sem sinal.',
         );
       }
       throw WaveServiceException(_errorMessage(error));
     }
+  }
+
+  /// Guarda a conferência vinda do servidor (memória e disco) com as leituras
+  /// confirmadas depois de [fetchedAt] por cima.
+  PickupProgress _rememberPickup(int waveId, Map data, DateTime fetchedAt) {
+    final raw = applyLocalPickup(
+      Map<String, dynamic>.from(data),
+      waveId,
+      sync.confirmedEvents(fetchedAt: fetchedAt),
+    )..['fetched_at'] = fetchedAt.toIso8601String();
+    _pickupRaw[waveId] = raw;
+    unawaited(_pickupStore.save(waveId, raw));
+    return _localPickup(waveId, raw);
   }
 
   Future<Map<String, dynamic>?> _storedPickup(int waveId) async {

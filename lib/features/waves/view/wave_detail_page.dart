@@ -389,7 +389,10 @@ class _WaveDetailPageState extends State<WaveDetailPage> {
                     return const Center(child: CircularProgressIndicator());
                   }
                   if (snapshot.hasError) {
-                    return _ErrorState(onRetry: _refresh);
+                    return _ErrorState(
+                      error: snapshot.error,
+                      onRetry: _refresh,
+                    );
                   }
                   return _DetailsBody(
                     details: snapshot.data!,
@@ -1094,8 +1097,9 @@ class _EmptyOrders extends StatelessWidget {
 }
 
 class _ErrorState extends StatelessWidget {
-  const _ErrorState({required this.onRetry});
+  const _ErrorState({required this.error, required this.onRetry});
 
+  final Object? error;
   final Future<void> Function() onRetry;
 
   @override
@@ -1111,6 +1115,14 @@ class _ErrorState extends StatelessWidget {
             'Não foi possível carregar esta carga',
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900),
+          ),
+          const SizedBox(height: 6),
+          // O motivo real: sem ele, servidor lento ou recusando parecia
+          // "sem conexão" e o suporte não tinha por onde começar.
+          Text(
+            describeFailure(error),
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: _muted, fontSize: 12, height: 1.4),
           ),
           const SizedBox(height: 14),
           FilledButton(

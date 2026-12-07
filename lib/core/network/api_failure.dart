@@ -290,6 +290,8 @@ String describeFailure(Object? error) => switch (error) {
   null => 'Motivo não informado.',
   final DioException dio => ApiFailure.fromDio(dio).userMessage,
   final ApiFailure failure => failure.userMessage,
+  TimeoutException() =>
+    'O servidor demorou demais para responder. Tente novamente.',
   _ => error.toString(),
 };
 

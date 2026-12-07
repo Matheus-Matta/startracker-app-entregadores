@@ -115,11 +115,24 @@ class ActiveWaveService {
   }
 
   Future<ActiveWave?> _loadActiveWave() async {
-    final routes = await _getAllRoutes().timeout(OfflineDeadline.read);
+    // Prazo curto só com cópia para mostrar no lugar: sem ela, o servidor
+    // lento virava "Verifique sua conexão" a cada nova tentativa.
+    final hasCopy = _hasCache || await _hasStoredRoutes();
+    final routes = await _getAllRoutes().timeout(
+      hasCopy ? OfflineDeadline.read : OfflineDeadline.firstRead,
+    );
     unawaited(_store.save(0, {'routes': routes}));
     final wave = await _pick(routes);
     if (wave != null) unawaited(_ensureDownloaded(wave.routeId));
     return wave;
+  }
+
+  Future<bool> _hasStoredRoutes() async {
+    try {
+      return (await _store.read(0))?['routes'] is List;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// A carga ativa da tela inicial com a rota no aparelho: sem isso, se a

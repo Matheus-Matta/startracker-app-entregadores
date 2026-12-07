@@ -14,6 +14,13 @@ abstract final class OfflineDeadline {
   /// Leituras com cópia local (conferência, detalhe, listas, pedido).
   static Duration read = const Duration(seconds: 8);
 
+  /// Leitura sem cópia no aparelho: não há o que mostrar no lugar, então
+  /// espera o servidor de verdade (sem sinal, a falha de conexão chega antes).
+  /// Com o prazo curto, a carga aberta pela primeira vez com o servidor lento
+  /// dava "sem conexão" a cada "Tentar novamente", com sinal e tudo — e nada
+  /// no diagnóstico, porque as requisições terminavam depois, em segundo plano.
+  static Duration firstRead = const Duration(seconds: 30);
+
   /// Política de comprovante antes de abrir a baixa (tem cópia sempre).
   static Duration policy = const Duration(seconds: 4);
 }

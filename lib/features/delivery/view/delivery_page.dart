@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../../app/app_dependencies.dart';
 import '../../../core/async/debouncer.dart';
+import '../../../core/network/api_failure.dart';
 import '../../../core/network/paged_result.dart';
 import '../../../core/notifications/app_notification_manager.dart';
 import '../../../core/realtime/fleet_realtime_channel.dart';
@@ -528,7 +529,9 @@ class _HomePageState extends State<_HomePage> {
                 return _EmptyWaveCard(
                   icon: Icons.cloud_off_rounded,
                   title: 'Não foi possível consultar a carga',
-                  message: 'Verifique sua conexão e tente novamente.',
+                  // O motivo real (servidor lento, recusou, sem sinal): o
+                  // "verifique sua conexão" fixo aparecia com sinal e tudo.
+                  message: describeFailure(snapshot.error),
                   onRetry: _reload,
                 );
               }

@@ -45,6 +45,10 @@ class FakeDeliveryServer implements HttpClientAdapter {
   /// Segura só os envios com anexo (upload lento das fotos no 4G).
   Completer<void>? holdUploads;
 
+  /// Servidor com `/waves/<id>/detalhe/`. Desligado, responde como a versão
+  /// anterior: 404 em HTML, e o app volta às consultas separadas.
+  bool detailBundle = true;
+
   /// Ids de rota (= carga) para a lista, no lugar da rota 20 única.
   List<int>? listOverride;
 
@@ -151,6 +155,21 @@ class FakeDeliveryServer implements HttpClientAdapter {
       statusReports.add(Map<String, dynamic>.from(options.data as Map));
       return _json(const {'reported_at': 'agora'});
     }
+    if (path == '/api/v1/delivery/waves/10/detalhe/') {
+      if (!detailBundle) {
+        return ResponseBody.fromString(
+          '<html><body>Not Found</body></html>',
+          404,
+          headers: {
+            Headers.contentTypeHeader: ['text/html'],
+          },
+        );
+      }
+      final bundle = _detailBundle();
+      final hold = holdRouteReads;
+      if (hold != null) await hold.future;
+      return _json(bundle);
+    }
     if (!routeExists && path.startsWith('/api/v1/delivery/rotas/20/')) {
       return status(404, const {'detail': 'Não encontrado.'});
     }
@@ -256,6 +275,52 @@ class FakeDeliveryServer implements HttpClientAdapter {
       await hold.future;
     }
     return _json(data);
+  }
+
+  /// Como o `/detalhe/` do servidor: rota viva mais nova da carga.
+  Map<String, dynamic> _detailBundle() {
+    final replacement = replacementRoute;
+    final route = replacement != null
+        ? {
+            'id': replacement,
+            'wave': 10,
+            'route_number': 'R$replacement',
+            'status': 'released',
+          }
+        : routeExists
+        ? {
+            'id': 20,
+            'wave': 10,
+            'route_number': 'Rota 20',
+            'status': routeStatus,
+          }
+        : null;
+    return {
+      'wave': {'id': 10, 'status': waveStatus},
+      'route': route,
+      'stops': [
+        if (route != null && replacement == null)
+          for (final entry in stops.entries)
+            {
+              'id': entry.key,
+              'route': 20,
+              'order': entry.key + 50,
+              'sequence': entry.key - 30,
+              'status': entry.value,
+              'proof': null,
+            },
+      ],
+      'orders': [
+        for (final entry in orders.entries)
+          {
+            'id': entry.key,
+            'order_number': 'PED-${entry.key}',
+            'status': entry.value,
+          },
+      ],
+      'wave_orders': const <Object>[],
+      'pickup': _pickup(),
+    };
   }
 
   Map<String, dynamic> _pickup() {
