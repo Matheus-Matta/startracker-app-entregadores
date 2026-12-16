@@ -199,7 +199,19 @@ jobs:
         shell: bash
         run: |
           printf '%s\n' "$RELEASE_ENV_FILE" > .release.env
-          python3 tool/prepare_release_env.py ios
+          python3 tool/prepare_release_env.py app-build
+
+      - name: Preparar assinatura Apple oficial
+        id: ios_signing
+        continue-on-error: true
+        shell: bash
+        run: python3 tool/prepare_release_env.py ios
+
+      - name: Informar build iOS sem assinatura
+        if: steps.ios_signing.outcome != 'success'
+        shell: bash
+        run: |
+          echo "::warning::Chaves da Apple ausentes: o iOS sera gerado sem assinatura (xcarchive + ipa) e guardado nos artefatos. Assine e envie pelo Xcode (Organizer > Distribute App)."
 
       - uses: maxim-lobanov/setup-xcode@v1
         with:
@@ -212,6 +224,7 @@ jobs:
           cache: true
 
       - name: Preparar projeto iOS
+        if: steps.ios_signing.outcome == 'success'
         shell: bash
         run: |
           flutter pub get
@@ -220,13 +233,39 @@ jobs:
             --build-number="${{ needs.prepare.outputs.build }}" \
             --dart-define-from-file=.env.production
 
+      - name: Gerar xcarchive e IPA sem assinatura
+        if: steps.ios_signing.outcome != 'success'
+        shell: bash
+        run: |
+          flutter pub get
+          flutter build ipa --release --no-codesign \
+            --build-name="${{ needs.prepare.outputs.version }}" \
+            --build-number="${{ needs.prepare.outputs.build }}" \
+            --dart-define-from-file=.env.production
+
+          archive="build/ios/archive/Runner.xcarchive"
+          app="$archive/Products/Applications/Runner.app"
+          [[ -d "$app" ]] || { echo "Runner.app nao encontrado em $archive"; exit 1; }
+
+          name="StarTracker-Entregas-${{ needs.prepare.outputs.safe_tag }}-unsigned"
+          mkdir -p dist/ios .build/unsigned/Payload
+          # xcarchive: abrir no Xcode (Organizer) para assinar e enviar.
+          ditto -c -k --sequesterRsrc --keepParent "$archive" "dist/ios/$name.xcarchive.zip"
+          # IPA sem assinatura: para reassinar com outra ferramenta.
+          cp -R "$app" .build/unsigned/Payload/
+          (cd .build/unsigned && zip -qry "$GITHUB_WORKSPACE/dist/ios/$name.ipa" Payload)
+          cd dist/ios
+          shasum -a 256 * > SHA256SUMS-ios.txt
+
       - name: Importar certificado Apple
+        if: steps.ios_signing.outcome == 'success'
         uses: Apple-Actions/import-codesign-certs@v7
         with:
           p12-file-base64: ${{ env.APPSTORE_CERTIFICATES_FILE_BASE64 }}
           p12-password: ${{ env.APPSTORE_CERTIFICATES_PASSWORD }}
 
       - name: Baixar provisioning profile
+        if: steps.ios_signing.outcome == 'success'
         uses: Apple-Actions/download-provisioning-profiles@v6
         with:
           bundle-id: ${{ env.IOS_BUNDLE_ID }}
@@ -236,6 +275,7 @@ jobs:
           api-private-key: ${{ env.APPSTORE_API_PRIVATE_KEY }}
 
       - name: Configurar assinatura
+        if: steps.ios_signing.outcome == 'success'
         shell: bash
         run: |
           /usr/libexec/PlistBuddy -c 'Delete :provisioningProfiles' ios/ExportOptions.plist
@@ -251,6 +291,7 @@ jobs:
             > ios/Flutter/Signing.xcconfig
 
       - name: Gerar IPA assinado
+        if: steps.ios_signing.outcome == 'success'
         id: build_ios
         uses: Apple-Actions/xcodebuild@v1
         with:
@@ -270,6 +311,7 @@ jobs:
             FLUTTER_BUILD_NUMBER=${{ needs.prepare.outputs.build }}
 
       - name: Preparar arquivo iOS
+        if: steps.ios_signing.outcome == 'success'
         shell: bash
         env:
           IPA_SOURCE: ${{ steps.build_ios.outputs.ipa-path }}
@@ -287,6 +329,7 @@ jobs:
           if-no-files-found: error
 
       - name: Enviar IPA para o TestFlight
+        if: steps.ios_signing.outcome == 'success'
         uses: Apple-Actions/upload-testflight-build@v5
         with:
           app-path: dist/ios/StarTracker-Entregas-${{ needs.prepare.outputs.safe_tag }}.ipa
