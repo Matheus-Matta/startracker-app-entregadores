@@ -56,6 +56,7 @@ class _LoginPageState extends State<LoginPage> {
       AppDependencies.instance.clearSessionCaches();
       // Também quando o app abriu sem sessão (o AuthGate não chegou a ligar).
       AppDependencies.instance.syncReporter.start();
+      AppDependencies.instance.liveLocation.start();
       if (!mounted) return;
       Navigator.of(context).pushReplacement(
         MaterialPageRoute<void>(builder: (_) => const DeliveryPage()),

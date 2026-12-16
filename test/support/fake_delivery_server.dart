@@ -107,6 +107,9 @@ class FakeDeliveryServer implements HttpClientAdapter {
   /// Situações informadas pelo app (portal: Sincronização do app).
   final List<Map<String, dynamic>> statusReports = [];
 
+  /// Posições ao vivo enviadas pelo app (mapa da central).
+  final List<Map<String, dynamic>> liveLocations = [];
+
   @override
   Future<ResponseBody> fetch(
     RequestOptions options,
@@ -144,6 +147,10 @@ class FakeDeliveryServer implements HttpClientAdapter {
         'customer_name': 'Cliente $id',
         'status': orders[id] ?? 'out_for_delivery',
       });
+    }
+    if (path == '/api/v1/delivery/localizacao/') {
+      liveLocations.add(Map<String, dynamic>.from(options.data as Map));
+      return _json(const {'accepted': true, 'asset_id': 900});
     }
     if (path == '${MobileSync.endpoint}situacao/') {
       if (statusDown) {

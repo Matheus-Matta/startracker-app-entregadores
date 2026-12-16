@@ -5,6 +5,7 @@ import '../core/network/api_client.dart';
 import '../core/notifications/app_notification_manager.dart';
 import '../core/presentation/offline_queue_banner.dart';
 import '../core/realtime/fleet_realtime_channel.dart';
+import '../core/location/live_location_reporter.dart';
 import '../core/location/location_service.dart';
 import '../core/storage/session_storage.dart';
 import '../core/sync/mobile_sync.dart';
@@ -39,6 +40,11 @@ class AppDependencies {
     driverOverview = DriverOverviewService(apiClient, profileService: profile);
     notifications = NotificationService(apiClient);
     location = LocationService();
+    liveLocation = LiveLocationReporter(
+      apiClient,
+      location: location,
+      routeInProgress: waves.routeInProgressId,
+    );
     unawaited(
       storage.readShowSendQueue().then(
         (show) => OfflineQueueBanner.showPending.value = show,
@@ -63,9 +69,13 @@ class AppDependencies {
   late final NotificationService notifications;
   late final LocationService location;
 
+  /// Posição ao vivo para o mapa da central durante a rota.
+  late final LiveLocationReporter liveLocation;
+
   /// Sair da conta (Configurações ou sessão encerrada pelo servidor). O que
   /// está na fila fica no aparelho e é enviado quando o entregador voltar.
   Future<void> signOut() async {
+    await liveLocation.stop();
     await AppNotificationManager.instance.stop();
     await FleetRealtimeChannel.instance.stop();
     clearSessionCaches();

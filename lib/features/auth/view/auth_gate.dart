@@ -56,11 +56,17 @@ class _AuthGateState extends State<AuthGate> {
       await dependencies.sync.ready;
       // Conta ao portal o que ficou pendente/recusado neste aparelho.
       dependencies.syncReporter.start();
+      // Rota em andamento: posição ao vivo para o mapa da central.
+      dependencies.liveLocation.start();
       _resumeListener ??= AppLifecycleListener(
-        // Voltou à frente (rede costuma voltar junto): tenta enviar já.
-        onResume: () => unawaited(
-          AppDependencies.instance.apiClient.offlineRequests.retryNow(),
-        ),
+        onResume: () {
+          // Voltou à frente (rede costuma voltar junto): tenta enviar já.
+          unawaited(
+            AppDependencies.instance.apiClient.offlineRequests.retryNow(),
+          );
+          // O serviço de localização só pode ser ligado com o app à frente.
+          AppDependencies.instance.liveLocation.routeMayHaveChanged();
+        },
       );
       final recovery = await DeliveryPhotoRecovery(
         dependencies.storage,
@@ -82,6 +88,7 @@ class _AuthGateState extends State<AuthGate> {
           ),
         );
         dependencies.syncReporter.start();
+        dependencies.liveLocation.start();
       }
       return _AuthBootstrap(loggedIn: loggedIn);
     }

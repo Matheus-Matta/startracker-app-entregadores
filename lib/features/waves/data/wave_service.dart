@@ -826,8 +826,7 @@ class WaveService {
       final status = error.response?.statusCode;
       // Rota inexistente no servidor antigo: 404 em HTML (o da carga que não
       // existe vem em JSON da API) ou 405.
-      if (status == 405 ||
-          (status == 404 && error.response?.data is! Map)) {
+      if (status == 405 || (status == 404 && error.response?.data is! Map)) {
         _detailBundleUnsupported = true;
         return null;
       }
@@ -846,9 +845,7 @@ class WaveService {
       waveData: data['wave'] is Map
           ? Map<String, dynamic>.from(data['wave'] as Map)
           : const {},
-      route: routeData is Map
-          ? Map<String, dynamic>.from(routeData)
-          : const {},
+      route: routeData is Map ? Map<String, dynamic>.from(routeData) : const {},
       stops: _mapList(data['stops']),
       links: [
         for (final link in _mapList(data['wave_orders']))
@@ -1572,28 +1569,58 @@ class WaveService {
   /// servidor recusava depois — a rota nunca constava como iniciada.
   /// Devolve o motivo da recusa, ou `null` se pode iniciar.
   Future<String?> otherRouteInProgress(int routeId) async {
-    final serverStatus = <int, String>{};
+    var routes = const <Map<String, dynamic>>[];
     try {
-      final snapshot = await _getListSnapshot(refresh: true);
-      for (final route in snapshot.routes) {
-        final id = _asInt(route['id']);
-        if (id != null && id != routeId) {
-          serverStatus[id] = route['status']?.toString() ?? '';
-        }
-      }
+      routes = (await _getListSnapshot(refresh: true)).routes;
     } catch (_) {
       // Sem lista nenhuma: vale o que o aparelho sabe.
     }
     // Só as ainda não enviadas: uma confirmada já está na lista do servidor.
-    final startedHere = {
-      for (final event in sync.pending)
+    final started = await _routesInProgress(
+      routes,
+      startedHere: sync.pending,
+      except: routeId,
+    );
+    return started.isEmpty ? null : routeInProgressMessage;
+  }
+
+  /// Rota em andamento segundo o que o aparelho já sabe, sem ir à rede.
+  ///
+  /// Consultada a cada minuto pelo envio da posição ao vivo: a lista vem da
+  /// memória ou do disco, e um início ainda não refletido nela (pendente ou
+  /// confirmado depois da leitura) também conta.
+  Future<int?> routeInProgressId() async {
+    var snapshot = _listCache;
+    if (snapshot == null) {
+      Map<String, dynamic>? stored;
+      try {
+        stored = await _listStore.read(0);
+      } catch (_) {}
+      final routes = stored?['routes'];
+      snapshot = _WaveListSnapshot(DateTime(0), [
+        for (final item in routes is List ? routes : const [])
+          if (item is Map) Map<String, dynamic>.from(item),
+      ], const []);
+    }
+    final started = await _routesInProgress(
+      snapshot.routes,
+      startedHere: sync.localEvents(fetchedAt: snapshot.createdAt),
+    );
+    return started.isEmpty ? null : started.first;
+  }
+
+  Future<List<int>> _routesInProgress(
+    List<Map<String, dynamic>> routes, {
+    required List<PendingSyncEvent> startedHere,
+    int? except,
+  }) async {
+    final candidates = <int>{
+      for (final route in routes)
+        if (route['status']?.toString() == 'started') ?_asInt(route['id']),
+      for (final event in startedHere)
         if (event.kind == SyncKind.routeStart) ?event.intField('route_id'),
-    }..remove(routeId);
-    final candidates = {
-      for (final entry in serverStatus.entries)
-        if (entry.value == 'started') entry.key,
-      ...startedHere,
-    };
+    }..remove(except);
+    final started = <int>[];
     for (final id in candidates) {
       ActiveRoute? local;
       try {
@@ -1604,10 +1631,10 @@ class WaveService {
       // estiver encerrada: uma cópia antiga ainda "liberada" não desmente o
       // servidor dizendo que ela está em andamento.
       if (liveRouteStatuses.contains(local?.status ?? 'started')) {
-        return routeInProgressMessage;
+        started.add(id);
       }
     }
-    return null;
+    return started;
   }
 
   /// Iniciar a rota vale na hora no aparelho; o servidor recebe depois.

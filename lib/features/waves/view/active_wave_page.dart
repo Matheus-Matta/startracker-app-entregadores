@@ -345,6 +345,9 @@ class _ActiveWavePageState extends State<ActiveWavePage>
           permission == LocationPermission.deniedForever) {
         return;
       }
+      // Permissão recém-concedida: a posição ao vivo não espera a próxima
+      // conferência para começar.
+      AppDependencies.instance.liveLocation.routeMayHaveChanged();
       try {
         final first = await Geolocator.getCurrentPosition(
           locationSettings: const LocationSettings(
@@ -361,13 +364,11 @@ class _ActiveWavePageState extends State<ActiveWavePage>
         // que entrega a posição quando ela sair.
         if (!mounted || generation != _locationGeneration) return;
       }
-      _positionSubscription =
-          Geolocator.getPositionStream(
-            locationSettings: const LocationSettings(
-              accuracy: LocationAccuracy.high,
-              distanceFilter: 10,
-            ),
-          ).listen(
+      // Fonte compartilhada com o envio da posição ao vivo (o geolocator só
+      // mantém um stream por app).
+      _positionSubscription = AppDependencies.instance.location
+          .watchPosition()
+          .listen(
             (position) {
               if (mounted && generation == _locationGeneration) {
                 _positionNotifier.value = position;
