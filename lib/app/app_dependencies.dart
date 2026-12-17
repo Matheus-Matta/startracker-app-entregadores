@@ -11,6 +11,7 @@ import '../core/storage/session_storage.dart';
 import '../core/sync/mobile_sync.dart';
 import '../core/sync/sync_status_reporter.dart';
 import '../features/auth/data/auth_service.dart';
+import '../features/auth/data/delivery_configuration.dart';
 import '../features/auth/data/profile_service.dart';
 import '../features/delivery/data/active_wave_service.dart';
 import '../features/delivery/data/driver_overview_service.dart';
@@ -44,6 +45,9 @@ class AppDependencies {
       apiClient,
       location: location,
       routeInProgress: waves.routeInProgressId,
+      imei: () async => liveLocationImei(await storage.readDeliveryConfig()),
+      webhookSecret: AppConfig.webhookSecret,
+      trackerToken: AppConfig.liveLocationTrackerToken,
     );
     unawaited(
       storage.readShowSendQueue().then(

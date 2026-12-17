@@ -1,5 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
+
+import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,19 +14,27 @@ import 'package:star_tracker/core/location/location_service.dart';
 
 import '../../support/fake_delivery_server.dart';
 
-Position fix(double lat, double lon, {DateTime? at, double speed = 5}) =>
-    Position(
-      latitude: lat,
-      longitude: lon,
-      timestamp: at ?? DateTime.utc(2026, 12, 15, 12),
-      accuracy: 6.25,
-      altitude: 0,
-      altitudeAccuracy: 0,
-      heading: 92.34,
-      headingAccuracy: 0,
-      speed: speed,
-      speedAccuracy: 0,
-    );
+const secret = 'segredo-do-webhook-com-mais-de-32-caracteres';
+const token = 'token-do-servidor-app-entregas';
+
+Position fix(
+  double lat,
+  double lon, {
+  DateTime? at,
+  double speed = 5,
+  double accuracy = 6.25,
+}) => Position(
+  latitude: lat,
+  longitude: lon,
+  timestamp: at ?? DateTime.utc(2026, 12, 15, 12),
+  accuracy: accuracy,
+  altitude: 0,
+  altitudeAccuracy: 0,
+  heading: 92.34,
+  headingAccuracy: 0,
+  speed: speed,
+  speedAccuracy: 0,
+);
 
 /// GPS de mentira: registra com que configuração cada fonte foi aberta.
 class FakeGps {
@@ -47,6 +60,26 @@ void main() {
   late LocationService location;
   late LiveLocationReporter reporter;
   int? routeInProgress;
+  String? imei;
+
+  LiveLocationReporter reporterWith({
+    Future<bool> Function()? permissionGranted,
+    String webhookSecret = secret,
+  }) => LiveLocationReporter(
+    app.client,
+    location: location,
+    routeInProgress: () async => routeInProgress,
+    imei: () async => imei,
+    webhookSecret: webhookSecret,
+    trackerToken: token,
+    webhookDio: Dio(BaseOptions(baseUrl: 'https://api.example.test'))
+      ..httpClientAdapter = server,
+    interval: const Duration(milliseconds: 40),
+    recheck: const Duration(hours: 1),
+    permissionGranted: permissionGranted ?? () async => true,
+    clock: () => DateTime.utc(2026, 12, 15, 12, 0, 3),
+    random: Random(7),
+  );
 
   setUp(() async {
     directory = await Directory.systemTemp.createTemp('live_location');
@@ -56,15 +89,8 @@ void main() {
     gps = FakeGps();
     location = LocationService(positionStream: gps.open);
     routeInProgress = null;
-    reporter = LiveLocationReporter(
-      app.client,
-      location: location,
-      routeInProgress: () async => routeInProgress,
-      interval: const Duration(milliseconds: 40),
-      recheck: const Duration(hours: 1),
-      permissionGranted: () async => true,
-      clock: () => DateTime.utc(2026, 12, 15, 12, 0, 3),
-    );
+    imei = 'app-entregador-7';
+    reporter = reporterWith();
   });
 
   tearDown(() async {
@@ -99,14 +125,74 @@ void main() {
 
     expect(server.liveLocations.length, greaterThanOrEqualTo(2));
     final sent = server.liveLocations.last;
-    expect(sent['lat'], -22.91);
-    expect(sent['lon'], -43.21);
-    expect(sent['route_id'], 20);
-    expect(sent['accuracy'], 6.3);
-    expect(sent['speed_kmh'], 18.0);
-    expect(sent['course'], 92.3);
-    expect(sent['recorded_at'], '2026-12-15T12:00:00.000Z');
-    expect(sent['sent_at'], '2026-12-15T12:00:03.000Z');
+    expect(sent['tipo'], 'location');
+    expect(sent['imei'], 'app-entregador-7');
+    expect(sent['token'], token);
+    expect(sent['dados'], {
+      'datetime': '2026-12-15T12:00:00.000Z',
+      'lat': -22.91,
+      'lon': -43.21,
+      'speed': 18.0,
+      'course': 92.3,
+      'gps_fixed': true,
+    });
+  });
+
+  test('assina o corpo exato como o /webhook/ingest confere', () async {
+    routeInProgress = 20;
+    reporter.start();
+    await settle(20);
+    gps.emit(fix(-22.9, -43.2));
+    await settle(80);
+
+    final sent = server.liveLocations.last;
+    final headers = sent['_headers'] as Map<String, dynamic>;
+    final timestamp = headers['X-Webhook-Timestamp'] as String;
+    final nonce = headers['X-Webhook-Nonce'] as String;
+    expect(
+      timestamp,
+      '${DateTime.utc(2026, 12, 15, 12, 0, 3).millisecondsSinceEpoch ~/ 1000}',
+    );
+    expect(nonce, matches(RegExp(r'^[A-Za-z0-9_-]{16,128}$')));
+    final expected = Hmac(sha256, utf8.encode(secret)).convert(
+      utf8.encode('$timestamp.$nonce.POST./webhook/ingest.${sent['_body']}'),
+    );
+    expect(headers['X-Webhook-Signature'], 'sha256=$expected');
+    // Cada envio leva um nonce novo (o servidor recusa repetido).
+    final nonces = server.liveLocations
+        .map((item) => (item['_headers'] as Map)['X-Webhook-Nonce'])
+        .toSet();
+    expect(nonces.length, server.liveLocations.length);
+  });
+
+  test('sem IMEI do portal ou sem segredo não liga o GPS', () async {
+    routeInProgress = 20;
+    imei = null;
+    reporter.start();
+    await settle(50);
+    expect(reporter.trackingRouteId, isNull);
+    expect(gps.opened, isEmpty);
+
+    final unsigned = reporterWith(webhookSecret: '');
+    imei = 'app-entregador-7';
+    unsigned.start();
+    await settle(50);
+    expect(unsigned.trackingRouteId, isNull);
+    expect(gps.opened, isEmpty);
+    await unsigned.stop();
+
+    // O portal ligou o equipamento: a próxima conferência já envia.
+    await reporter.evaluate();
+    expect(reporter.trackingRouteId, 20);
+  });
+
+  test('leitura imprecisa não é enviada', () async {
+    routeInProgress = 20;
+    reporter.start();
+    await settle(20);
+    gps.emit(fix(-22.9, -43.2, accuracy: 900));
+    await settle(100);
+    expect(server.liveLocations, isEmpty);
   });
 
   test('rota encerrada desliga o envio e o modo de segundo plano', () async {
@@ -156,17 +242,12 @@ void main() {
     gps.emit(fix(-22.95, -43.25));
     server.online = true;
     await settle(100);
-    expect(server.liveLocations.last['lat'], -22.95);
+    expect(server.liveLocations.last['dados']['lat'], -22.95);
   });
 
   test('sem permissão de localização não liga o GPS', () async {
-    final denied = LiveLocationReporter(
-      app.client,
-      location: location,
-      routeInProgress: () async => 20,
-      recheck: const Duration(hours: 1),
-      permissionGranted: () async => false,
-    )..start();
+    routeInProgress = 20;
+    final denied = reporterWith(permissionGranted: () async => false)..start();
     await settle(50);
     expect(denied.trackingRouteId, isNull);
     expect(gps.opened, isEmpty);

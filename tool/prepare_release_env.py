@@ -28,6 +28,13 @@ APP_KEYS = (
     "NOTIFICATION_CHANNEL_DESCRIPTION",
 )
 
+# Posição ao vivo pelo /webhook/ingest. Opcionais: sem elas o app so nao
+# envia a posicao do entregador ao mapa.
+OPTIONAL_APP_KEYS = (
+    "WEBHOOK_SECRET",
+    "LIVE_LOCATION_TRACKER_TOKEN",
+)
+
 ANDROID_SIGNING_KEYS = (
     "ANDROID_KEYSTORE_BASE64",
     "ANDROID_KEY_ALIAS",
@@ -103,8 +110,14 @@ def write_app_env(values: dict[str, str]) -> None:
         values["ANDROID_PACKAGE_ID"],
     ):
         raise ValueError("ANDROID_PACKAGE_ID invalido")
+    optional = [key for key in OPTIONAL_APP_KEYS if values.get(key)]
+    if len(optional) == 1:
+        raise ValueError(
+            "Posicao ao vivo precisa de WEBHOOK_SECRET e "
+            "LIVE_LOCATION_TRACKER_TOKEN juntos"
+        )
     APP_ENV_FILE.write_text(
-        "".join(f"{key}={values[key]}\n" for key in APP_KEYS),
+        "".join(f"{key}={values[key]}\n" for key in (*APP_KEYS, *optional)),
         encoding="utf-8",
     )
 

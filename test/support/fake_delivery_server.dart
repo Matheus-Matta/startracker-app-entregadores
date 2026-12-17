@@ -148,9 +148,13 @@ class FakeDeliveryServer implements HttpClientAdapter {
         'status': orders[id] ?? 'out_for_delivery',
       });
     }
-    if (path == '/api/v1/delivery/localizacao/') {
-      liveLocations.add(Map<String, dynamic>.from(options.data as Map));
-      return _json(const {'accepted': true, 'asset_id': 900});
+    if (path == '/webhook/ingest') {
+      liveLocations.add({
+        ...Map<String, dynamic>.from(jsonDecode(options.data as String) as Map),
+        '_headers': Map<String, dynamic>.from(options.headers),
+        '_body': options.data,
+      });
+      return _json(const {'ok': true, 'tipo': 'location', 'position_id': 1});
     }
     if (path == '${MobileSync.endpoint}situacao/') {
       if (statusDown) {

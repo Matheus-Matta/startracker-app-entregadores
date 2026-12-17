@@ -19,8 +19,18 @@ const deliveryConfigurationKeys = <String>{
   'label_height_mm',
   'availability',
   'confirmation_location',
+  'live_location',
   'version',
 };
+
+/// IMEI do rastreador do celular do entregador (`live_location`), ou `null`
+/// quando o portal ainda não ligou um equipamento a ele.
+String? liveLocationImei(Map<String, dynamic> config) {
+  final raw = config['live_location'];
+  if (raw is! Map || raw['enabled'] != true) return null;
+  final imei = raw['imei']?.toString().trim() ?? '';
+  return imei.isEmpty ? null : imei;
+}
 
 Map<String, dynamic> deliveryConfigurationFromResponse(dynamic data) {
   dynamic raw = data;

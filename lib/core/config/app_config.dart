@@ -60,6 +60,14 @@ abstract final class AppConfig {
     defaultValue: '/ws/mobile/notifications/',
   );
 
+  /// Segredo HMAC do `/webhook/ingest` (posição ao vivo do entregador).
+  static const webhookSecret = String.fromEnvironment('WEBHOOK_SECRET');
+
+  /// Token do servidor rastreador "App Entregas" no Star Tracker.
+  static const liveLocationTrackerToken = String.fromEnvironment(
+    'LIVE_LOCATION_TRACKER_TOKEN',
+  );
+
   static Uri get fleetWebSocketUri =>
       webSocketUriFor(backendUrl, fleetWebSocketPath);
 
